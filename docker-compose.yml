@@ -1,0 +1,58 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: transfers
+    ports:
+     0 : "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+     0 : pgdata:/var/lib/postgresql/data
+
+  liquidante:
+    build: ./apps/liquidante
+    environment:
+      PORT: "3002"
+      WEBHOOK_URL: http://api:3001/webhooks/liquidante
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-secret-change-me}
+      CHAOS_ERROR_RATE: "0.10"
+      CHAOS_SLOW_RATE: "0.05"
+      CHAOS_MAX_DELAY_MS: "2000"
+      WEBHOOK_MIN_DELAY_MS: "1000"
+      WEBHOOK_MAX_DELAY_MS: "30000"
+      WEBHOOK_DUP_RATE: "0.20"
+    ports:
+     0 : "3002:3002"
+
+  api:
+    build: ./apps/api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      liquidante:
+        condition: service_started
+    environment:
+      PORT: "3001"
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/transfers
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-secret-change-me}
+      LIQUIDATOR_URL: http://liquidante:3002
+    ports:
+      0 : "3001:3001"
+
+  web:
+    build: ./apps/web
+    depends_on:
+      0 : api
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:3001
+    ports:
+      0 : "3000:3000"
+
+volumes:
+  pgdata: null

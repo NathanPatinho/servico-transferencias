@@ -20,7 +20,7 @@ services:
     environment:
       PORT: "3002"
       WEBHOOK_URL: http://api:3001/webhooks/liquidante
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-secret-change-me}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?WEBHOOK_SECRET não configurado}
       CHAOS_ERROR_RATE: "0.10"
       CHAOS_SLOW_RATE: "0.05"
       CHAOS_MAX_DELAY_MS: "2000"
@@ -40,7 +40,7 @@ services:
     environment:
       PORT: "3001"
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/transfers
-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev-secret-change-me}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?WEBHOOK_SECRET não configurado}
       LIQUIDATOR_URL: http://liquidante:3002
     ports:
       0 : "3001:3001"

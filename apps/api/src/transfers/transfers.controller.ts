@@ -68,8 +68,10 @@ export class TransfersController {
       payload?: Record<string, unknown>;
     },
   ) {
-    const secret = process.env.WEBHOOK_SECRET ?? 'dev-secret-change-me';
-
+    const secret = process.env.WEBHOOK_SECRET;
+if (!secret) {
+  throw new Error('WEBHOOK_SECRET não configurado.');
+}
     const isValid = verifyHmacSignature({
       secret,
       timestampHeader,

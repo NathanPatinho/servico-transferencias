@@ -10,13 +10,18 @@ type ExternalTransferRecord = {
   createdAt: string;
 };
 
+function requireWebhookSecret(): string {
+  const secret = process.env.WEBHOOK_SECRET;
+  if (!secret) {
+    throw new Error('WEBHOOK_SECRET não configurado.');
+  }
+  return secret;
+}
+
 const PORT = Number(process.env.PORT ?? 3002);
 const WEBHOOK_URL =
-process.env.WEBHOOK_URL ?? 'http://localhost:3001/webhooks/liquidante';
-const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET;
-if (!WEBHOOK_SECRET) {
-  throw new Error('WEBHOOK_SECRET não configurado.');
-}
+  process.env.WEBHOOK_URL ?? 'http://localhost:3001/webhooks/liquidante';
+const WEBHOOK_SECRET = requireWebhookSecret();
 const CHAOS_ERROR_RATE = Number(process.env.CHAOS_ERROR_RATE ?? 0.1);
 const CHAOS_SLOW_RATE = Number(process.env.CHAOS_SLOW_RATE ?? 0.05);
 const CHAOS_MAX_DELAY_MS = Number(process.env.CHAOS_MAX_DELAY_MS ?? 2000);

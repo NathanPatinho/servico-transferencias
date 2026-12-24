@@ -41,3 +41,10 @@ npm --prefix apps/web run build
 - Autenticação/autorização de usuários e RBAC completos.
 - Fila distribuída/worker dedicado para reenvio assíncrono de webhooks e polling de `PENDING`.
 - Rate limiting na borda e observabilidade centralizada (métricas/tracing).
+
+### Webhook do Liquidante (`POST /webhooks/liquidante`)
+
+- **Headers obrigatórios:**
+  - `x-timestamp`: Unix epoch em segundos (janela padrão de 300s).
+  - `x-signature-256`: `sha256=<hex>` calculado com `HMAC-SHA256` sobre `${timestamp}.${rawBody}` usando `WEBHOOK_SECRET`.
+- **Idempotência:** eventos repetidos com o mesmo `eventId` retornam `deduplicated: true`; transferências em estado terminal não sofrem novo estorno.

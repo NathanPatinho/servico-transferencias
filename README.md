@@ -15,7 +15,6 @@ Monorepo com **NestJS (`apps/api`)**, **Bun (`apps/liquidante`)** e **Next.js 16
 - **Externa aprovada:** pendente de execução (PENDING -> COMPLETED via webhook assinado).
 - **Externa rejeitada + repetição:** pendente de execução (estorno único no REJECTED; eventId repetido deduplicado).
 
-
 ## Arquitetura e Decisões Técnicas
 - **Valores monetários:** sempre em centavos inteiros (`amountCents`, `balanceCents`), com parser estrito no front para evitar `NaN` e arredondamento float.
 - **Limites (`America/Sao_Paulo`):** máximo de R$ 5.000,00 por transferência, R$ 1.000,00 no período noturno (20h–06h BRT) e R$ 20.000,00 diários por conta (abatendo estornos de transferências rejeitadas no dia).

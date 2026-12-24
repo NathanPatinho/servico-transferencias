@@ -100,8 +100,8 @@ export default function HomePage() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
   const [statement, setStatement] = useState<AccountStatement | null>(null);
-  const [isLoadingAccounts, setIsLoadingAccounts] = useState(true);
-  const [isLoadingStatement, setIsLoadingStatement] = useState(false);
+  const [loadedAccountsSeq, setLoadedAccountsSeq] = useState<number>(-1);
+  const [loadedStatementKey, setLoadedStatementKey] = useState<string>('');
 
   const [statusMsg, setStatusMsg] = useState<string>('');
   const [statusTone, setStatusTone] = useState<StatusTone>('info');
@@ -127,7 +127,6 @@ export default function HomePage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    setIsLoadingAccounts(true);
 
     fetch(`${API_URL}/accounts`, { signal: controller.signal })
       .then(async (res) => {
@@ -139,6 +138,7 @@ export default function HomePage() {
               : `Falha ao carregar contas (${res.status}).`;
           throw new Error(msg);
         }
+        if (controller.signal.aborted) return;
         setAccounts(data);
         if (data.length > 0) {
           setSelectedId((prev) => prev || data[0].id);
@@ -146,28 +146,22 @@ export default function HomePage() {
             setToAccountId((prev) => prev || data[1].id);
           }
         }
+        setLoadedAccountsSeq(refreshSeq);
       })
       .catch((err: unknown) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         const msg = err instanceof Error ? err.message : 'Erro de rede ao carregar contas.';
         setBanner('error', msg);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setIsLoadingAccounts(false);
-        }
+        setLoadedAccountsSeq(refreshSeq);
       });
 
     return () => controller.abort();
   }, [refreshSeq]);
 
   useEffect(() => {
-    if (!selectedId) {
-      setStatement(null);
-      return;
-    }
+    if (!selectedId) return;
     const controller = new AbortController();
-    setIsLoadingStatement(true);
+    const requestKey = `${selectedId}:${refreshSeq}`;
 
     fetch(`${API_URL}/accounts/${selectedId}/statement`, { signal: controller.signal })
       .then(async (res) => {
@@ -179,21 +173,26 @@ export default function HomePage() {
               : `Falha ao carregar extrato (${res.status}).`;
           throw new Error(msg);
         }
+        if (controller.signal.aborted) return;
         setStatement(data);
+        setLoadedStatementKey(requestKey);
       })
       .catch((err: unknown) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         const msg = err instanceof Error ? err.message : 'Erro de rede ao carregar extrato.';
         setBanner('error', msg);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setIsLoadingStatement(false);
-        }
+        setLoadedStatementKey(requestKey);
       });
 
     return () => controller.abort();
   }, [selectedId, refreshSeq]);
+
+  const isLoadingAccounts = loadedAccountsSeq !== refreshSeq && accounts.length === 0;
+  const activeStatement = selectedId ? statement : null;
+  const isLoadingStatement =
+    Boolean(selectedId) &&
+    loadedStatementKey !== `${selectedId}:${refreshSeq}` &&
+    activeStatement === null;
 
   async function handleTransfer(e: React.FormEvent) {
     e.preventDefault();
@@ -362,7 +361,7 @@ export default function HomePage() {
             marginBottom: 22,
           }}
         >
-          {isLoadingAccounts && accounts.length === 0 ? (
+          {isLoadingAccounts ? (
             <div style={cardStyle}>Carregando contas...</div>
           ) : accounts.length === 0 ? (
             <div style={cardStyle}>Nenhuma conta encontrada.</div>
@@ -606,11 +605,11 @@ export default function HomePage() {
 
         <section style={cardStyle}>
           <h2 style={{ margin: '0 0 12px', fontSize: 18, color: '#f9fafb' }}>
-            Extrato — {statement?.ownerName ?? 'Selecione uma conta'}
+            Extrato — {activeStatement?.ownerName ?? 'Selecione uma conta'}
           </h2>
-          {isLoadingStatement && !statement ? (
+          {isLoadingStatement ? (
             <p style={{ color: '#9ca3af', margin: 0 }}>Carregando extrato...</p>
-          ) : statement?.entries.length ? (
+          ) : activeStatement?.entries.length ? (
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
                 <thead>
@@ -621,7 +620,7 @@ export default function HomePage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {statement.entries.map((entry) => (
+                  {activeStatement.entries.map((entry) => (
                     <tr key={entry.id} style={{ borderBottom: '1px solid #1f2937' }}>
                       <td
                         style={{

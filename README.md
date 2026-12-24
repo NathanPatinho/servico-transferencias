@@ -3,10 +3,18 @@
 Monorepo com **NestJS (`apps/api`)**, **Bun (`apps/liquidante`)** e **Next.js 16 (`apps/web`)** para transferências internas e externas com idempotência, controle de concorrência, limites em BRT (`America/Sao_Paulo`) e webhooks assinados.
 
 ## URLs Públicas e Contas de Teste
-- **Web:** `https://<seu-web>`
-- **API:** `https://<seu-api>`
-- **Liquidante:** `https://<seu-liquidante>`
-- **Contas seedadas:** preencher nomes, e-mails e IDs/saldos iniciais após o seed.
+- **Web:** pendente de publicação (local: http://localhost:3000)
+- **API:** pendente de publicação (local: http://localhost:3001)
+- **Liquidante:** pendente de publicação (local: http://localhost:3002)
+- **Contas seedadas:**
+  - Conta A: <ownerName> (<email>, id: <uuid>, saldo inicial: R$ <valor>)
+  - Conta B: <ownerName> (<email>, id: <uuid>, saldo inicial: R$ <valor>)
+
+## Smoke Test (Público)
+- **Transferência interna:** pendente de execução (saldo origem cai, destino sobe, extrato atualizado).
+- **Externa aprovada:** pendente de execução (PENDING -> COMPLETED via webhook assinado).
+- **Externa rejeitada + repetição:** pendente de execução (estorno único no REJECTED; eventId repetido deduplicado).
+
 
 ## Arquitetura e Decisões Técnicas
 - **Valores monetários:** sempre em centavos inteiros (`amountCents`, `balanceCents`), com parser estrito no front para evitar `NaN` e arredondamento float.

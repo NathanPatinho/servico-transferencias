@@ -30,6 +30,10 @@ function formatBRL(cents: number) {
   });
 }
 
+function makeKey(prefix: string) {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
 const inputStyle: React.CSSProperties = {
   width: '100%',
   boxSizing: 'border-box',
@@ -54,6 +58,7 @@ export default function HomePage() {
   const [selectedId, setSelectedId] = useState<string>('');
   const [statement, setStatement] = useState<AccountStatement | null>(null);
   const [statusMsg, setStatusMsg] = useState<string>('');
+  const [refreshSeq, setRefreshSeq] = useState(0);
 
   const [type, setType] = useState<'INTERNAL' | 'EXTERNAL'>('INTERNAL');
   const [toAccountId, setToAccountId] = useState<string>('');
@@ -66,47 +71,55 @@ export default function HomePage() {
   const [webhookStatus, setWebhookStatus] = useState<'COMPLETED' | 'REJECTED'>('REJECTED');
 
   useEffect(() => {
-    const now = Date.now();
-    setIdempotencyKey(`web-${now}`);
-    setWebhookEventId(`evt-${now}`);
-  }, []);
+    const controller = new AbortController();
 
-  async function loadAccounts() {
-    const res = await fetch(`${API_URL}/accounts`);
-    const data: Account[] = await res.json();
-    setAccounts(data);
-    if (!selectedId && data.length > 0) {
-      setSelectedId(data[0].id);
-      if (data.length > 1) setToAccountId(data[1].id);
-    }
-  }
+    fetch(`${API_URL}/accounts`, { signal: controller.signal })
+      .then((res) => res.json())
+      .then((data: Account[]) => {
+        setAccounts(data);
+        if (data.length > 0) {
+          setSelectedId((prev) => prev || data[0].id);
+          if (data.length > 1) {
+            setToAccountId((prev) => prev || data[1].id);
+          }
+        }
+      })
+      .catch(() => {
+        // Ignora abort/erro de rede no carregamento inicial
+      });
 
-  async function loadStatement(accountId: string) {
-    if (!accountId) return;
-    const res = await fetch(`${API_URL}/accounts/${accountId}/statement`);
-    if (res.ok) {
-      setStatement(await res.json());
-    }
-  }
+    return () => controller.abort();
+  }, [refreshSeq]);
 
   useEffect(() => {
-    loadAccounts();
-  }, []);
+    if (!selectedId) return;
+    const controller = new AbortController();
 
-  useEffect(() => {
-    loadStatement(selectedId);
-  }, [selectedId]);
+    fetch(`${API_URL}/accounts/${selectedId}/statement`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: AccountStatement | null) => {
+        if (data) {
+          setStatement(data);
+        }
+      })
+      .catch(() => {
+        // Ignora abort/erro de rede no carregamento do extrato
+      });
+
+    return () => controller.abort();
+  }, [selectedId, refreshSeq]);
 
   async function handleTransfer(e: React.FormEvent) {
     e.preventDefault();
     setStatusMsg('A enviar transferência...');
     const amountCents = Math.round(Number(amountReais.replace(',', '.')) * 100);
+    const effectiveKey = idempotencyKey.trim() || makeKey('web');
 
     const res = await fetch(`${API_URL}/transfers`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Idempotency-Key': idempotencyKey,
+        'Idempotency-Key': effectiveKey,
       },
       body: JSON.stringify({
         fromAccountId: selectedId,
@@ -127,19 +140,20 @@ export default function HomePage() {
       setWebhookExternalId(data.externalId);
     }
     setStatusMsg(`Transferência ${data.status} (id: ${data.id})`);
-    setIdempotencyKey(`web-${Date.now()}`);
-    await loadAccounts();
-    await loadStatement(selectedId);
+    setIdempotencyKey(makeKey('web'));
+    setRefreshSeq((n) => n + 1);
   }
 
   async function handleWebhook(e: React.FormEvent) {
     e.preventDefault();
     setStatusMsg('A enviar webhook...');
+    const effectiveEventId = webhookEventId.trim() || makeKey('evt');
+
     const res = await fetch(`${API_URL}/webhooks/liquidante`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        eventId: webhookEventId,
+        eventId: effectiveEventId,
         externalId: webhookExternalId,
         status: webhookStatus,
         payload: { source: 'web-simulator' },
@@ -154,11 +168,11 @@ export default function HomePage() {
 
     setStatusMsg(
       data.deduplicated
-        ? `Webhook duplicado ignorado (eventId: ${webhookEventId})`
-        : `Webhook processado: ${webhookStatus}`
+        ? `Webhook duplicado ignorado (eventId: ${effectiveEventId})`
+        : `Webhook processado: ${webhookStatus}`,
     );
-    await loadAccounts();
-    await loadStatement(selectedId);
+    setWebhookEventId(makeKey('evt'));
+    setRefreshSeq((n) => n + 1);
   }
 
   return (
@@ -296,11 +310,12 @@ export default function HomePage() {
                 <input
                   value={idempotencyKey}
                   onChange={(e) => setIdempotencyKey(e.target.value)}
+                  placeholder="auto-gerada ao enviar"
                   style={{ ...inputStyle, flex: 1 }}
                 />
                 <button
                   type="button"
-                  onClick={() => setIdempotencyKey(`web-${Date.now()}`)}
+                  onClick={() => setIdempotencyKey(makeKey('web'))}
                   style={{
                     padding: '0 12px',
                     borderRadius: 8,
@@ -358,11 +373,12 @@ export default function HomePage() {
                 <input
                   value={webhookEventId}
                   onChange={(e) => setWebhookEventId(e.target.value)}
+                  placeholder="auto-gerado ao disparar"
                   style={{ ...inputStyle, flex: 1 }}
                 />
                 <button
                   type="button"
-                  onClick={() => setWebhookEventId(`evt-${Date.now()}`)}
+                  onClick={() => setWebhookEventId(makeKey('evt'))}
                   style={{
                     padding: '0 12px',
                     borderRadius: 8,

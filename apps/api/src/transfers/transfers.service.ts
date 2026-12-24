@@ -33,6 +33,28 @@ function isSerializationConflict(err: unknown): boolean {
   );
 }
 
+async function runWithSerializableRetry<T>(
+  operation: () => Promise<T>,
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await operation();
+    } catch (err) {
+      if (isSerializationConflict(err) && attempt < MAX_SERIALIZABLE_RETRIES) {
+        continue;
+      }
+
+      if (isSerializationConflict(err)) {
+        throw new ConflictException(
+          'Conflito de concorrência ao processar transferência. Tente novamente.',
+        );
+      }
+
+      throw err;
+    }
+  }
+}
+
 @Injectable()
 export class TransfersService {
   constructor(private readonly prisma: PrismaService) {}
@@ -48,6 +70,7 @@ export class TransfersService {
       where: { idempotencyKey: input.idempotencyKey },
     });
     if (existing) {
+      this.assertSameIdempotencyPayload(existing, input);
       return existing;
     }
 
@@ -68,10 +91,9 @@ export class TransfersService {
       );
     }
 
-    let transfer;
-    for (let attempt = 0; ; attempt++) {
+    const transfer = await runWithSerializableRetry(async () => {
       try {
-        transfer = await this.prisma.$transaction(
+        return await this.prisma.$transaction(
           async (tx) => {
             const sender = await tx.account.findUnique({
               where: { id: input.fromAccountId },
@@ -80,21 +102,40 @@ export class TransfersService {
               throw new NotFoundException('Conta de origem não encontrada.');
             }
 
-            // 1. Limites no fuso de Brasília (antes de debitar)
-            const { start, end } = getBrtDayRangeUtc();
-            const dailyDebits = await tx.ledgerEntry.aggregate({
-              where: {
-                accountId: input.fromAccountId,
-                type: EntryType.DEBIT,
-                createdAt: { gte: start, lte: end },
-              },
-              _sum: { amountCents: true },
-            });
+            // 1. Limites no fuso de Brasília (antes de debitar), abatendo estornos do dia
+            const now = new Date();
+            const { start, end } = getBrtDayRangeUtc(now);
+            const [dailyDebits, dailyRefunds] = await Promise.all([
+              tx.ledgerEntry.aggregate({
+                where: {
+                  accountId: input.fromAccountId,
+                  type: EntryType.DEBIT,
+                  createdAt: { gte: start, lte: end },
+                },
+                _sum: { amountCents: true },
+              }),
+              tx.ledgerEntry.aggregate({
+                where: {
+                  accountId: input.fromAccountId,
+                  type: EntryType.CREDIT,
+                  createdAt: { gte: start, lte: end },
+                  transfer: { status: TransferStatus.REJECTED },
+                },
+                _sum: { amountCents: true },
+              }),
+            ]);
+
+            const dailySpentCents = Math.max(
+              0,
+              (dailyDebits._sum.amountCents ?? 0) -
+                (dailyRefunds._sum.amountCents ?? 0),
+            );
 
             try {
               validateTransferLimits({
                 amountCents: input.amountCents,
-                dailySpentCents: dailyDebits._sum.amountCents ?? 0,
+                dailySpentCents,
+                now,
               });
             } catch (err) {
               throw new BadRequestException((err as Error).message);
@@ -174,7 +215,6 @@ export class TransfersService {
             isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
           },
         );
-        break;
       } catch (err) {
         if (
           err instanceof Prisma.PrismaClientKnownRequestError &&
@@ -183,22 +223,14 @@ export class TransfersService {
           const raced = await this.prisma.transfer.findUnique({
             where: { idempotencyKey: input.idempotencyKey },
           });
-          if (raced) return raced;
+          if (raced) {
+            this.assertSameIdempotencyPayload(raced, input);
+            return raced;
+          }
         }
-
-        if (isSerializationConflict(err) && attempt < MAX_SERIALIZABLE_RETRIES) {
-          continue;
-        }
-
-        if (isSerializationConflict(err)) {
-          throw new ConflictException(
-            'Conflito de concorrência ao processar transferência. Tente novamente.',
-          );
-        }
-
         throw err;
       }
-    }
+    });
 
     // 6. Se externa, envia para o simulador do liquidante fora da transação do banco
     if (transfer.type === TransferType.EXTERNAL && transfer.externalId) {
@@ -221,16 +253,9 @@ export class TransfersService {
         }).finally(() => clearTimeout(timeout));
 
         if (!res.ok) {
-          await this.handleLiquidanteWebhook({
-            eventId: `evt_sync_fail_${transfer.id}`,
-            externalId: transfer.externalId,
-            status: 'REJECTED',
-            payload: { source: 'api-sync-failure', httpStatus: res.status },
-          });
-          const rejected = await this.prisma.transfer.findUnique({
-            where: { id: transfer.id },
-          });
-          if (rejected) return rejected;
+          // O simulador pode retornar 503 em parte dos pedidos e ainda processar.
+          // Mantém PENDING para que o webhook assinado defina o estado final.
+          return transfer;
         }
       } catch {
         // Timeout (>20s) ou falha de rede: mantém PENDING para o webhook ou consulta posterior
@@ -241,82 +266,89 @@ export class TransfersService {
   }
 
   async handleLiquidanteWebhook(input: LiquidanteWebhookInput) {
-    return this.prisma.$transaction(async (tx) => {
-      // 1. Garante que a transferência existe antes de registrar o eventId
-      const transfer = await tx.transfer.findUnique({
-        where: { externalId: input.externalId },
-      });
-      if (!transfer) {
-        throw new NotFoundException('Transferência externa não encontrada.');
-      }
+    return runWithSerializableRetry(() =>
+      this.prisma.$transaction(
+        async (tx) => {
+          // 1. Garante que a transferência existe antes de registrar o eventId
+          const transfer = await tx.transfer.findUnique({
+            where: { externalId: input.externalId },
+          });
+          if (!transfer) {
+            throw new NotFoundException('Transferência externa não encontrada.');
+          }
 
-      // 2. Idempotência do webhook dentro da mesma transação
-      try {
-        await tx.webhookEvent.create({
-          data: {
-            eventId: input.eventId,
-            externalId: input.externalId,
-            status: input.status,
-            payload: (input.payload ?? {}) as Prisma.InputJsonValue,
-          },
-        });
-      } catch (err) {
-        if (
-          err instanceof Prisma.PrismaClientKnownRequestError &&
-          err.code === 'P2002'
-        ) {
-          return { deduplicated: true, eventId: input.eventId };
-        }
-        throw err;
-      }
+          // 2. Idempotência do webhook dentro da mesma transação
+          try {
+            await tx.webhookEvent.create({
+              data: {
+                eventId: input.eventId,
+                externalId: input.externalId,
+                status: input.status,
+                payload: (input.payload ?? {}) as Prisma.InputJsonValue,
+              },
+            });
+          } catch (err) {
+            if (
+              err instanceof Prisma.PrismaClientKnownRequestError &&
+              err.code === 'P2002'
+            ) {
+              return { deduplicated: true, eventId: input.eventId };
+            }
+            throw err;
+          }
 
-      // 3. Transição condicional apenas se ainda estiver PENDING
-      const nextStatus =
-        input.status === 'COMPLETED'
-          ? TransferStatus.COMPLETED
-          : TransferStatus.REJECTED;
+          // 3. Transição condicional apenas se ainda estiver PENDING
+          const nextStatus =
+            input.status === 'COMPLETED'
+              ? TransferStatus.COMPLETED
+              : TransferStatus.REJECTED;
 
-      const transition = await tx.transfer.updateMany({
-        where: {
-          id: transfer.id,
-          status: TransferStatus.PENDING,
+          const transition = await tx.transfer.updateMany({
+            where: {
+              id: transfer.id,
+              status: TransferStatus.PENDING,
+            },
+            data: {
+              status: nextStatus,
+            },
+          });
+
+          if (transition.count === 0) {
+            return {
+              deduplicated: true,
+              transferId: transfer.id,
+              message: 'Transferência já processada.',
+            };
+          }
+
+          if (input.status === 'REJECTED') {
+            await tx.account.update({
+              where: { id: transfer.fromAccountId },
+              data: { balanceCents: { increment: transfer.amountCents } },
+            });
+
+            await tx.ledgerEntry.create({
+              data: {
+                accountId: transfer.fromAccountId,
+                transferId: transfer.id,
+                type: EntryType.CREDIT,
+                amountCents: transfer.amountCents,
+                description: `Estorno de transferência externa rejeitada (${transfer.externalId})`,
+              },
+            });
+          }
+
+          const updated = await tx.transfer.findUnique({
+            where: { id: transfer.id },
+          });
+
+          return { deduplicated: false, transfer: updated };
         },
-        data: {
-          status: nextStatus,
+        {
+          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
         },
-      });
-
-      if (transition.count === 0) {
-        return {
-          deduplicated: true,
-          transferId: transfer.id,
-          message: 'Transferência já processada.',
-        };
-      }
-
-      if (input.status === 'REJECTED') {
-        await tx.account.update({
-          where: { id: transfer.fromAccountId },
-          data: { balanceCents: { increment: transfer.amountCents } },
-        });
-
-        await tx.ledgerEntry.create({
-          data: {
-            accountId: transfer.fromAccountId,
-            transferId: transfer.id,
-            type: EntryType.CREDIT,
-            amountCents: transfer.amountCents,
-            description: `Estorno de transferência externa rejeitada (${transfer.externalId})`,
-          },
-        });
-      }
-
-      const updated = await tx.transfer.findUnique({
-        where: { id: transfer.id },
-      });
-
-      return { deduplicated: false, transfer: updated };
-    });
+      ),
+    );
   }
 
   async listAccounts() {
@@ -342,6 +374,30 @@ export class TransfersService {
     });
     if (!transfer) throw new NotFoundException('Transferência não encontrada.');
     return transfer;
+  }
+
+  private assertSameIdempotencyPayload(
+    existing: {
+      fromAccountId: string;
+      toAccountId: string | null;
+      externalAccount: string | null;
+      amountCents: number;
+      type: TransferType;
+    },
+    input: CreateTransferInput,
+  ) {
+    const samePayload =
+      existing.fromAccountId === input.fromAccountId &&
+      (existing.toAccountId ?? null) === (input.toAccountId ?? null) &&
+      (existing.externalAccount ?? null) === (input.externalAccount ?? null) &&
+      existing.amountCents === input.amountCents &&
+      existing.type === input.type;
+
+    if (!samePayload) {
+      throw new ConflictException(
+        'Idempotency-Key já utilizada com payload diferente.',
+      );
+    }
   }
 }
 

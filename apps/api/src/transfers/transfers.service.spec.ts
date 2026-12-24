@@ -77,6 +77,7 @@ describe('TransfersService', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+    jest.restoreAllMocks();
   });
 
   it('retorna transferência existente na idempotência sem abrir transação', async () => {
@@ -84,6 +85,11 @@ describe('TransfersService', () => {
     const existing = {
       id: 'tr_1',
       idempotencyKey: 'idem_1',
+      fromAccountId: 'acc_a',
+      toAccountId: 'acc_b',
+      externalAccount: null,
+      amountCents: 10_000,
+      type: TransferType.INTERNAL,
       status: TransferStatus.COMPLETED,
     };
     prisma.transfer.findUnique.mockResolvedValue(existing);
@@ -101,13 +107,40 @@ describe('TransfersService', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
+  it('lança ConflictException quando Idempotency-Key é reutilizada com payload diferente', async () => {
+    const { prisma } = createPrismaMock();
+    prisma.transfer.findUnique.mockResolvedValue({
+      id: 'tr_1',
+      idempotencyKey: 'idem_1',
+      fromAccountId: 'acc_a',
+      toAccountId: 'acc_b',
+      externalAccount: null,
+      amountCents: 10_000,
+      type: TransferType.INTERNAL,
+      status: TransferStatus.COMPLETED,
+    });
+
+    const service = new TransfersService(prisma as never);
+
+    await expect(
+      service.createTransfer({
+        idempotencyKey: 'idem_1',
+        fromAccountId: 'acc_a',
+        toAccountId: 'acc_b',
+        amountCents: 20_000,
+        type: TransferType.INTERNAL,
+      }),
+    ).rejects.toThrow(ConflictException);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it('lança ConflictException quando saldo é insuficiente', async () => {
     const { prisma, tx } = createPrismaMock();
     prisma.transfer.findUnique.mockResolvedValue(null);
     tx.account.findUnique.mockResolvedValue({ id: 'acc_a', balanceCents: 100 });
-    tx.ledgerEntry.aggregate.mockResolvedValue({
-      _sum: { amountCents: 0 },
-    });
+    tx.ledgerEntry.aggregate
+      .mockResolvedValueOnce({ _sum: { amountCents: 0 } })
+      .mockResolvedValueOnce({ _sum: { amountCents: 0 } });
     tx.account.updateMany.mockResolvedValue({ count: 0 });
 
     const service = new TransfersService(prisma as never);
@@ -132,6 +165,7 @@ describe('TransfersService', () => {
       idempotencyKey: 'idem_retry',
       fromAccountId: 'acc_a',
       toAccountId: 'acc_b',
+      externalAccount: null,
       amountCents: 10_000,
       type: TransferType.INTERNAL,
       status: TransferStatus.COMPLETED,
@@ -148,7 +182,9 @@ describe('TransfersService', () => {
     });
 
     tx.account.findUnique.mockResolvedValue({ id: 'acc_a', balanceCents: 100_000 });
-    tx.ledgerEntry.aggregate.mockResolvedValue({ _sum: { amountCents: 0 } });
+    tx.ledgerEntry.aggregate
+      .mockResolvedValueOnce({ _sum: { amountCents: 0 } })
+      .mockResolvedValueOnce({ _sum: { amountCents: 0 } });
     tx.account.updateMany
       .mockResolvedValueOnce({ count: 1 })
       .mockResolvedValueOnce({ count: 1 });
@@ -166,6 +202,48 @@ describe('TransfersService', () => {
 
     expect(txCalls).toBe(2);
     expect(result).toEqual(createdTransfer);
+  });
+
+  it('mantém externa PENDING sem estornar quando liquidante retorna 503', async () => {
+    const { prisma, tx } = createPrismaMock();
+    prisma.transfer.findUnique.mockResolvedValue(null);
+
+    const createdTransfer = {
+      id: 'tr_ext_503',
+      idempotencyKey: 'idem_503',
+      fromAccountId: 'acc_a',
+      toAccountId: null,
+      externalAccount: '0001-12345-6',
+      amountCents: 25_000,
+      type: TransferType.EXTERNAL,
+      status: TransferStatus.PENDING,
+      externalId: 'ext_503',
+    };
+
+    tx.account.findUnique.mockResolvedValue({ id: 'acc_a', balanceCents: 100_000 });
+    tx.ledgerEntry.aggregate
+      .mockResolvedValueOnce({ _sum: { amountCents: 0 } })
+      .mockResolvedValueOnce({ _sum: { amountCents: 0 } });
+    tx.account.updateMany.mockResolvedValue({ count: 1 });
+    tx.transfer.create.mockResolvedValue(createdTransfer);
+    tx.ledgerEntry.create.mockResolvedValue({});
+
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: false,
+      status: 503,
+    } as Response);
+
+    const service = new TransfersService(prisma as never);
+    const result = await service.createTransfer({
+      idempotencyKey: 'idem_503',
+      fromAccountId: 'acc_a',
+      externalAccount: '0001-12345-6',
+      amountCents: 25_000,
+      type: TransferType.EXTERNAL,
+    });
+
+    expect(result.status).toBe(TransferStatus.PENDING);
+    expect(tx.account.update).not.toHaveBeenCalled();
   });
 
   it('deduplica webhook com eventId repetido', async () => {

@@ -3,18 +3,17 @@
 Monorepo com **NestJS (`apps/api`)**, **Bun (`apps/liquidante`)** e **Next.js 16 (`apps/web`)** para transferências internas e externas com idempotência, controle de concorrência, limites em BRT (`America/Sao_Paulo`) e webhooks assinados.
 
 ## URLs Públicas e Contas de Teste
-- **Web:** pendente de publicação (local: http://localhost:3000)
-- **API:** pendente de publicação (local: http://localhost:3001)
-- **Liquidante:** pendente de publicação (local: http://localhost:3002)
+- **Web:** pendente de publicação (local: `http://localhost:3000`)
+- **API:** pendente de publicação (local: `http://localhost:3001`)
+- **Liquidante:** pendente de publicação (local: `http://localhost:3002`)
 - **Contas seedadas:**
-  - Conta A: <ownerName> (<email>, id: <uuid>, saldo inicial: R$ <valor>)
-  - Conta B: <ownerName> (<email>, id: <uuid>, saldo inicial: R$ <valor>)
+  - Conta A: `<ownerName>` (`<email>`, `id: <uuid>`, saldo inicial: `R$ <valor>`)
+  - Conta B: `<ownerName>` (`<email>`, `id: <uuid>`, saldo inicial: `R$ <valor>`)
 
 ## Smoke Test (Público)
 - **Transferência interna:** pendente de execução (saldo origem cai, destino sobe, extrato atualizado).
-- **Externa aprovada:** pendente de execução (PENDING -> COMPLETED via webhook assinado).
-- **Externa rejeitada + repetição:** pendente de execução (estorno único no REJECTED; eventId repetido deduplicado).
-
+- **Externa aprovada:** pendente de execução (`PENDING` -> `COMPLETED` via webhook assinado).
+- **Externa rejeitada + repetição:** pendente de execução (estorno único no `REJECTED`; `eventId` repetido deduplicado).
 ## Arquitetura e Decisões Técnicas
 - **Valores monetários:** sempre em centavos inteiros (`amountCents`, `balanceCents`), com parser estrito no front para evitar `NaN` e arredondamento float.
 - **Limites (`America/Sao_Paulo`):** máximo de R$ 5.000,00 por transferência, R$ 1.000,00 no período noturno (20h–06h BRT) e R$ 20.000,00 diários por conta (abatendo estornos de transferências rejeitadas no dia).
